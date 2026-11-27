@@ -1422,7 +1422,7 @@ _EOC_
         }
 
     } elsif (use_http2($block)) {
-        if ($NginxVersion >= "1.019009") {
+        if ($NginxVersion >= "1.025001") {
             $http2_directive = "http2 on;";
         } else {
             $listen_opts .= " http2";
