@@ -3,6 +3,7 @@ use warnings;
 
 use Cwd qw(getcwd);
 use File::Temp qw(tempdir);
+use POSIX ();
 use Test::More;
 use Test::Nginx::Util;
 
@@ -79,5 +80,78 @@ chdir $temp_dir or die "failed to chdir to $temp_dir: $!";
 }
 
 chdir $original_dir or die "failed to chdir to $original_dir: $!";
+
+{
+    package TestBlock;
+
+    sub name { return 'valgrind cleanup'; }
+}
+
+my %children;
+END {
+    local $?;
+    for my $pid (keys %children) {
+        kill 'TERM', $pid;
+        waitpid $pid, 0;
+    }
+}
+
+sub check_signal {
+    my ($name, $cleanup, $expected) = @_;
+    pipe(my $reader, my $writer) or die "pipe: $!";
+    my $pid = fork();
+    defined $pid or die "fork: $!";
+
+    if ($pid == 0) {
+        close $reader;
+        Test::More->builder->no_ending(1);
+        $SIG{TERM} = sub {
+            syswrite($writer, "TERM\n");
+            POSIX::_exit(0);
+        };
+        $SIG{QUIT} = sub {
+            syswrite($writer, "QUIT\n");
+            POSIX::_exit(0);
+        };
+        syswrite($writer, "ready\n");
+        sleep 30;
+        POSIX::_exit(1);
+    }
+
+    $children{$pid} = 1;
+    close $writer;
+    is(scalar <$reader>, "ready\n", "$name: child is ready");
+
+    {
+        local $Test::Nginx::Util::UseValgrind = 1;
+        local $Test::Nginx::Util::UseHup = 0;
+        local $Test::Nginx::Util::ChildPid = $pid;
+        local $Test::Nginx::Util::RandPorts;
+        local $ENV{TEST_NGINX_FAST_SHUTDOWN};
+        delete $ENV{TEST_NGINX_FAST_SHUTDOWN};
+        local @Test::Nginx::Util::CleanupHandlers;
+        local @Test::Nginx::Util::TestCleanupHandlers;
+        no warnings 'redefine';
+        local *Test::Nginx::Util::check_listen_ports = sub {};
+        $cleanup->($pid);
+    }
+
+    is(scalar <$reader>, "$expected\n", "$name: receives $expected");
+    close $reader;
+    waitpid $pid, 0;
+    delete $children{$pid};
+}
+
+check_signal('per-test Valgrind fallback', sub {
+    Test::Nginx::Util::cleanup_test(bless {}, 'TestBlock');
+}, 'TERM');
+
+check_signal('final Valgrind fallback', sub {
+    Test::Nginx::Util::cleanup();
+}, 'TERM');
+
+check_signal('normal nginx cleanup', sub {
+    Test::Nginx::Util::kill_process($_[0], 1, 'normal cleanup');
+}, 'QUIT');
 
 done_testing();

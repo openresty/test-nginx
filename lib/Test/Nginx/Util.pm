@@ -740,14 +740,14 @@ sub bail_out (@) {
     Test::More::BAIL_OUT(@_);
 }
 
-sub kill_process ($$$) {
-    my ($pid, $wait, $name) = @_;
+sub kill_process ($$$;$) {
+    my ($pid, $wait, $name, $force_term) = @_;
 
     if ($wait) {
         if (defined $pid) {
             # Perl TCP/UDP fixtures have no nginx QUIT handler; SIGQUIT
             # would produce a core dump during otherwise normal cleanup.
-            if ($ENV{TEST_NGINX_FAST_SHUTDOWN}
+            if ($force_term || $ENV{TEST_NGINX_FAST_SHUTDOWN}
                 || (defined $TcpServerPid && $pid == $TcpServerPid)
                 || (defined $UdpServerPid && $pid == $UdpServerPid))
             {
@@ -989,7 +989,9 @@ sub cleanup_test ($) {
                 if ($Verbose) {
                     warn "cleanup_test: reaping leftover child $ChildPid";
                 }
-                kill_process($ChildPid, 1, "cleanup_test");
+                # The Valgrind child may still be starting nginx, before
+                # nginx installs its QUIT handler. TERM avoids a vgcore.
+                kill_process($ChildPid, 1, "cleanup_test", $UseValgrind);
             }
             undef $ChildPid;
         }
@@ -1025,7 +1027,7 @@ sub cleanup () {
     }
 
     if (defined $ChildPid) {
-        kill_process($ChildPid, 1, "cleanup");
+        kill_process($ChildPid, 1, "cleanup", $UseValgrind);
         undef $ChildPid;
     }
 }
