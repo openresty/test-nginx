@@ -4654,6 +4654,13 @@ against an already configured (and running) nginx server.
 
 Defaults to 0. If set to 1, Test::Nginx module will stop C<nginx> process with SIGTERM.
 
+=head2 CLOSE_WAIT diagnostics
+
+On Linux, Test::Nginx checks the TCP sockets held by nginx and its worker
+processes before stopping nginx. It warns about any sockets in C<CLOSE_WAIT>,
+including their PID, file descriptor, inode, and raw local and remote endpoints.
+These warnings do not fail the test run.
+
 =head2 TEST_NGINX_NO_SHUFFLE
 
 Defaults to 0. If set to 1, will make sure the tests are run in the order

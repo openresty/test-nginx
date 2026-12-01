@@ -740,11 +740,68 @@ sub bail_out (@) {
     Test::More::BAIL_OUT(@_);
 }
 
+sub check_nginx_close_wait ($$) {
+    my ($pid, $name) = @_;
+    return unless defined $pid && $pid =~ /^\d+$/ && -d "/proc/$pid/fd";
+
+    my %sockets;
+    for my $table ('/proc/net/tcp', '/proc/net/tcp6') {
+        open my $in, '<', $table or next;
+        while (my $line = <$in>) {
+            my @fields = split ' ', $line;
+            next unless @fields >= 10 && $fields[3] eq '08';
+            $sockets{$fields[9]} = "local=$fields[1], remote=$fields[2]";
+        }
+        close $in;
+    }
+    return unless %sockets;
+
+    my @pids = ($pid);
+    my %seen;
+    for (my $i = 0; $i < @pids; $i++) {
+        my $current = $pids[$i];
+        next if $seen{$current}++;
+
+        my $children_file = "/proc/$current/task/$current/children";
+        if (open my $children, '<', $children_file) {
+            my $line = <$children> // '';
+            close $children;
+            push @pids, grep { /^\d+$/ } split ' ', $line;
+        }
+
+        my $fd_dir = "/proc/$current/fd";
+        opendir my $dir, $fd_dir or next;
+        while (defined(my $fd = readdir $dir)) {
+            next unless $fd =~ /^\d+$/;
+            my $link = readlink "$fd_dir/$fd";
+            next unless defined $link && $link =~ /^socket:\[(\d+)\]$/;
+            my $inode = $1;
+            my $socket = $sockets{$inode} or next;
+            warn "WARNING: $name - nginx PID $current has a CLOSE_WAIT "
+               . "TCP socket (fd $fd, inode $inode, $socket).\n";
+        }
+        closedir $dir;
+    }
+}
+
 sub kill_process ($$$;$) {
     my ($pid, $wait, $name, $force_term) = @_;
 
     if ($wait) {
         if (defined $pid) {
+            if (defined $PidFile && -f $PidFile
+                && open(my $in, '<', $PidFile))
+            {
+                my $nginx_pid = <$in>;
+                close $in;
+                if (defined $nginx_pid) {
+                    chomp $nginx_pid;
+                    if ($nginx_pid =~ /^\d+$/ && $nginx_pid eq $pid) {
+                        check_nginx_close_wait($pid, $name);
+                    }
+                }
+            }
+
             # Perl TCP/UDP fixtures have no nginx QUIT handler; SIGQUIT
             # would produce a core dump during otherwise normal cleanup.
             if ($force_term || $ENV{TEST_NGINX_FAST_SHUTDOWN}
@@ -3257,6 +3314,7 @@ retry:
             if (is_running($pid)) {
                 if (!$quit_sent) {
                     write_config_file($block, $config, $rand_ports);
+                    check_nginx_close_wait($pid, $name);
                     if ($Verbose) {
                         warn "sending QUIT signal to $pid";
                     }
